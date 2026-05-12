@@ -5,6 +5,9 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 const SERVICE_NAME = 'Movie Service';
 const RECOMMENDATION_SERVICE_URL = 'http://localhost:3002';
+const RECOMMENDATION_TIMEOUT = 1500; 
+
+const FALLBACK_RECOMMENDATIONS = ['Avengers', 'Batman', 'Interstellar'];
 
 // Hardcoded movie dataset
 const moviesData = {
@@ -124,22 +127,36 @@ app.get('/movies/:id', async (req, res) => {
     console.log(`[${res.locals.requestTimestamp}] Fetching movie ${movieId}: ${movieDetails.title}`);
     
     // Call Recommendation Service
-    console.log(`[${res.locals.requestTimestamp}] Calling Recommendation Service for movie ${movieId}`);
+    console.log(`[${res.locals.requestTimestamp}] Calling Recommendation Service for movie ${movieId} (${RECOMMENDATION_TIMEOUT}ms timeout)`);
     
     let recommendations = [];
+    let recommendationsFromFallback = false;
+    
     try {
       const recommendationResponse = await axios.get(
         `${RECOMMENDATION_SERVICE_URL}/recommendations/${movieId}`,
-        { timeout: 5000 } // 5 second timeout
+        { timeout: RECOMMENDATION_TIMEOUT }
       );
       recommendations = recommendationResponse.data.recommendations;
       console.log(`[${res.locals.requestTimestamp}] Received ${recommendations.length} recommendations from Recommendation Service`);
     } catch (error) {
-      if (error.response && error.response.status === 404) {
+      if (error.code === 'ECONNABORTED') {
+        // Timeout occurred
+        console.warn(`[${res.locals.requestTimestamp}] TIMEOUT: Recommendation Service exceeded ${RECOMMENDATION_TIMEOUT}ms threshold. Using fallback recommendations.`);
+        recommendations = FALLBACK_RECOMMENDATIONS;
+        recommendationsFromFallback = true;
+      } else if (error.response && error.response.status === 404) {
         // Movie has no recommendations, that's okay
         console.log(`[${res.locals.requestTimestamp}] No recommendations found for movie ${movieId}`);
+      } else if (error.code === 'ECONNREFUSED') {
+        // Service unavailable
+        console.warn(`[${res.locals.requestTimestamp}] Recommendation Service unavailable. Using fallback recommendations.`);
+        recommendations = FALLBACK_RECOMMENDATIONS;
+        recommendationsFromFallback = true;
       } else {
-        console.warn(`[${res.locals.requestTimestamp}] Warning: Could not fetch recommendations: ${error.message}`);
+        console.warn(`[${res.locals.requestTimestamp}] Warning: Could not fetch recommendations: ${error.message}. Using fallback.`);
+        recommendations = FALLBACK_RECOMMENDATIONS;
+        recommendationsFromFallback = true;
       }
     }
     
@@ -150,6 +167,7 @@ app.get('/movies/:id', async (req, res) => {
       title: movieDetails.title,
       description: movieDetails.description,
       recommendations: recommendations,
+      recommendationsFromFallback: recommendationsFromFallback,
       timestamp: res.locals.requestTimestamp
     });
     
@@ -198,5 +216,8 @@ app.listen(PORT, () => {
   console.log(`Health check: http://localhost:${PORT}/health`);
   console.log(`Movies: http://localhost:${PORT}/movies/:id`);
   console.log(`Communicating with Recommendation Service at: ${RECOMMENDATION_SERVICE_URL}`);
+  console.log(`\nTimeout Protection:`);
+  console.log(`- Recommendation Service timeout: ${RECOMMENDATION_TIMEOUT}ms`);
+  console.log(`- Fallback recommendations: ${FALLBACK_RECOMMENDATIONS.join(', ')}`);
   console.log(`==============================================\n`);
 });
