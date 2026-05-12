@@ -3,6 +3,7 @@ const app = express();
 
 const PORT = process.env.PORT || 3002;
 const SERVICE_NAME = 'Recommendation Service';
+const CHAOS_MODE = process.env.CHAOS_MODE === 'true';
 
 // dataset: movieId -> [recommended movieIds]
 const recommendationsData = {
@@ -16,6 +17,14 @@ const recommendationsData = {
   8: [5, 11],
   9: [6, 12],
   10: [7, 13]
+};
+
+// Helper function for sleep
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Helper function to get random delay between min and max milliseconds
+const getRandomDelay = (min, max) => {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
 };
 
 // Middleware
@@ -35,13 +44,50 @@ app.use((req, res, next) => {
   next();
 });
 
+// Chaos mode middleware
+app.use((req, res, next) => {
+  if (!CHAOS_MODE) {
+    return next();
+  }
+  
+  const timestamp = res.locals.requestTimestamp;
+  
+  // Failure probability: 30%
+  const failureProbability = Math.random();
+  if (failureProbability < 0.30) {
+    console.error(`[${timestamp}] CHAOS MODE: Simulating 503 failure`);
+    return res.status(503).json({
+      status: 'error',
+      error: 'Service Unavailable',
+      message: 'Recommendation Service temporarily unavailable (chaos mode)',
+      timestamp: timestamp,
+      chaosMode: true
+    });
+  }
+  
+  // Delay probability: 40%
+  const delayProbability = Math.random();
+  if (delayProbability < 0.40) {
+    const delayMs = getRandomDelay(3000, 10000);
+    console.warn(`[${timestamp}] CHAOS MODE: Simulating latency spike of ${delayMs}ms`);
+    
+    return sleep(delayMs).then(() => {
+      console.warn(`[${timestamp}] CHAOS MODE: Latency spike complete, processing request`);
+      next();
+    });
+  }
+  
+  next();
+});
+
 // Health check endpoint
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'healthy',
     service: SERVICE_NAME,
     timestamp: res.locals.requestTimestamp,
-    port: PORT
+    port: PORT,
+    chaosMode: CHAOS_MODE
   });
 });
 
@@ -55,7 +101,8 @@ app.get('/', (req, res) => {
     endpoints: {
       recommendations: 'GET /recommendations/:movieId'
     },
-    timestamp: res.locals.requestTimestamp
+    timestamp: res.locals.requestTimestamp,
+    chaosMode: CHAOS_MODE
   });
 });
 
@@ -94,7 +141,8 @@ app.get('/recommendations/:movieId', (req, res) => {
     movieId: movieId,
     recommendations: recommendations,
     count: recommendations.length,
-    timestamp: res.locals.requestTimestamp
+    timestamp: res.locals.requestTimestamp,
+    chaosMode: CHAOS_MODE
   });
 });
 
@@ -131,5 +179,10 @@ app.listen(PORT, () => {
   console.log(`${SERVICE_NAME} listening on port ${PORT}`);
   console.log(`Health check: http://localhost:${PORT}/health`);
   console.log(`Recommendations: http://localhost:${PORT}/recommendations/:movieId`);
+  if (CHAOS_MODE) {
+    console.log(`\nCHAOS MODE ENABLED`);
+    console.log(`- 30% probability of 503 errors`);
+    console.log(`- 40% probability of 3-10 second delays`);
+  }
   console.log(`==============================================\n`);
 });
