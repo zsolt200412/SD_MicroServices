@@ -42,7 +42,8 @@ app.get('/', (req, res) => {
     version: '1.0.0',
     healthCheck: 'GET /health',
     endpoints: {
-      movies: 'GET /api/movies/:id'
+      movies: 'GET /api/movies/:id',
+      servicesHealth: 'GET /api/services/health'
     },
     timestamp: res.locals.requestTimestamp
   });
