@@ -1,0 +1,18 @@
+{
+  "name": "microservices-movie-system",
+  "description": "A distributed microservices system for movie management and recommendations",
+  "main": "index.js",
+  "scripts": {
+    "dev": "concurrently \"npm run dev:gateway\" \"npm run dev:movie\" \"npm run dev:recommendation\"",
+    "dev:gateway": "cd gateway && npm run dev",
+    "dev:movie": "cd movie-service && npm run dev",
+    "dev:recommendation": "cd recommendation-service && npm run dev",
+    "start": "concurrently \"npm run start:gateway\" \"npm run start:movie\" \"npm run start:recommendation\"",
+    "start:gateway": "cd gateway && npm start",
+    "start:movie": "cd movie-service && npm start",
+    "start:recommendation": "cd recommendation-service && npm start"
+  },
+  "devDependencies": {
+    "concurrently": "^7.6.0"
+  }
+}
