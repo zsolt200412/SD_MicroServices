@@ -1,5 +1,6 @@
 const express = require('express');
 const axios = require('axios');
+const CircuitBreaker = require('opossum');
 const app = express();
 
 const PORT = process.env.PORT || 3001;
@@ -8,6 +9,44 @@ const RECOMMENDATION_SERVICE_URL = 'http://localhost:3002';
 const RECOMMENDATION_TIMEOUT = 1500; 
 
 const FALLBACK_RECOMMENDATIONS = ['Avengers', 'Batman', 'Interstellar'];
+
+// Circuit Breaker Configuration
+const CIRCUIT_BREAKER_OPTIONS = {
+  timeout: RECOMMENDATION_TIMEOUT,     // Request timeout
+  errorThresholdPercentage: 50,         // Open circuit after 50% error rate
+  resetTimeout: 30000,                  // Try to recover after 30 seconds (HALF_OPEN state)
+  rollingCountTimeout: 10000,           // Track errors over 10 second window
+  rollingCountBuckets: 10,              // Number of divisions in rolling count window
+  name: 'recommendation-service',
+  fallback: () => FALLBACK_RECOMMENDATIONS
+};
+
+// Function to call Recommendation Service
+async function getRecommendations(movieId) {
+  const response = await axios.get(
+    `${RECOMMENDATION_SERVICE_URL}/recommendations/${movieId}`,
+    { timeout: RECOMMENDATION_TIMEOUT }
+  );
+  return response.data.recommendations;
+}
+
+const breaker = new CircuitBreaker(getRecommendations, CIRCUIT_BREAKER_OPTIONS);
+
+breaker.on('open', () => {
+  console.error(`\nCircuit OPEN: Recommendation Service is failing. Requests will be blocked.`);
+});
+
+breaker.on('halfOpen', () => {
+  console.warn(`\nCircuit HALF_OPEN: Testing Recommendation Service recovery...`);
+});
+
+breaker.on('close', () => {
+  console.log(`\nCircuit CLOSED: Recommendation Service is healthy again.`);
+});
+
+breaker.on('fallback', (result) => {
+  console.warn(`\n Circuit Breaker: Using fallback recommendations`);
+});
 
 // Hardcoded movie dataset
 const moviesData = {
@@ -126,38 +165,29 @@ app.get('/movies/:id', async (req, res) => {
     
     console.log(`[${res.locals.requestTimestamp}] Fetching movie ${movieId}: ${movieDetails.title}`);
     
-    // Call Recommendation Service
-    console.log(`[${res.locals.requestTimestamp}] Calling Recommendation Service for movie ${movieId} (${RECOMMENDATION_TIMEOUT}ms timeout)`);
+    // Call Recommendation Service through Circuit Breaker
+    console.log(`[${res.locals.requestTimestamp}] Calling Recommendation Service for movie ${movieId} (Circuit Breaker: ${breaker.opened ? 'OPEN' : breaker.halfOpen ? 'HALF_OPEN' : 'CLOSED'})`);
     
     let recommendations = [];
     let recommendationsFromFallback = false;
+    let circuitBreakerState = breaker.opened ? 'OPEN' : breaker.halfOpen ? 'HALF_OPEN' : 'CLOSED';
     
     try {
-      const recommendationResponse = await axios.get(
-        `${RECOMMENDATION_SERVICE_URL}/recommendations/${movieId}`,
-        { timeout: RECOMMENDATION_TIMEOUT }
-      );
-      recommendations = recommendationResponse.data.recommendations;
-      console.log(`[${res.locals.requestTimestamp}] Received ${recommendations.length} recommendations from Recommendation Service`);
-    } catch (error) {
-      if (error.code === 'ECONNABORTED') {
-        // Timeout occurred
-        console.warn(`[${res.locals.requestTimestamp}] TIMEOUT: Recommendation Service exceeded ${RECOMMENDATION_TIMEOUT}ms threshold. Using fallback recommendations.`);
-        recommendations = FALLBACK_RECOMMENDATIONS;
+      recommendations = await breaker.fire(movieId);
+      
+      // Check if fallback was used by opossum
+      if (Array.isArray(recommendations) && 
+          recommendations.length === FALLBACK_RECOMMENDATIONS.length &&
+          recommendations.every((val, idx) => val === FALLBACK_RECOMMENDATIONS[idx])) {
         recommendationsFromFallback = true;
-      } else if (error.response && error.response.status === 404) {
-        // Movie has no recommendations, that's okay
-        console.log(`[${res.locals.requestTimestamp}] No recommendations found for movie ${movieId}`);
-      } else if (error.code === 'ECONNREFUSED') {
-        // Service unavailable
-        console.warn(`[${res.locals.requestTimestamp}] Recommendation Service unavailable. Using fallback recommendations.`);
-        recommendations = FALLBACK_RECOMMENDATIONS;
-        recommendationsFromFallback = true;
+        console.warn(`[${res.locals.requestTimestamp}] Circuit Breaker returned fallback recommendations (state: ${circuitBreakerState})`);
       } else {
-        console.warn(`[${res.locals.requestTimestamp}] Warning: Could not fetch recommendations: ${error.message}. Using fallback.`);
-        recommendations = FALLBACK_RECOMMENDATIONS;
-        recommendationsFromFallback = true;
+        console.log(`[${res.locals.requestTimestamp}] Received ${recommendations.length} recommendations from Recommendation Service`);
       }
+    } catch (error) {
+      console.error(`[${res.locals.requestTimestamp}] Circuit Breaker error: ${error.message}`);
+      recommendations = FALLBACK_RECOMMENDATIONS;
+      recommendationsFromFallback = true;
     }
     
     // Aggregate response
@@ -218,6 +248,10 @@ app.listen(PORT, () => {
   console.log(`Communicating with Recommendation Service at: ${RECOMMENDATION_SERVICE_URL}`);
   console.log(`\nTimeout Protection:`);
   console.log(`- Recommendation Service timeout: ${RECOMMENDATION_TIMEOUT}ms`);
-  console.log(`- Fallback recommendations: ${FALLBACK_RECOMMENDATIONS.join(', ')}`);
+  console.log(`\n Circuit Breaker Configuration:`);
+  console.log(`- Error threshold: ${CIRCUIT_BREAKER_OPTIONS.errorThresholdPercentage}%`);
+  console.log(`- Reset timeout: ${CIRCUIT_BREAKER_OPTIONS.resetTimeout}ms`);
+  console.log(`- Rolling count timeout: ${CIRCUIT_BREAKER_OPTIONS.rollingCountTimeout}ms`);
+  console.log(`\n Fallback recommendations: ${FALLBACK_RECOMMENDATIONS.join(', ')}`);
   console.log(`==============================================\n`);
 });
